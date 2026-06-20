@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 去水印</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <main class="app-shell">
+        <header class="topbar">
+            <div>
+                <h1>AI 去水印</h1>
+                <p id="statusText">上传图片后自动识别并去除右下角水印。</p>
+            </div>
+            <div class="actions">
+                <label class="button primary">
+                    上传图片
+                    <input type="file" id="fileInput" accept="image/*" hidden>
+                </label>
+                <button id="downloadBtn" class="button success" hidden>下载结果</button>
+            </div>
+        </header>
+
+        <section class="upload-area" id="dropZone">
+            <div class="empty-state" id="emptyState">
+                <strong>把图片拖到这里</strong>
+                <span>或点击上方“上传图片”，系统会自动处理</span>
+            </div>
+            <img id="singlePreview" alt="待处理图片" hidden>
+        </section>
+
+        <section class="result-area" id="resultArea" hidden>
+            <div class="section-title">
+                <h2>处理结果</h2>
+                <span>左侧原图，右侧结果</span>
+            </div>
+            <div class="result-grid">
+                <figure>
+                    <figcaption>原图</figcaption>
+                    <img id="originalPreview" alt="原图">
+                </figure>
+                <figure>
+                    <figcaption>结果</figcaption>
+                    <img id="resultPreview" alt="处理结果">
+                </figure>
+            </div>
+        </section>
+    </main>
+
+    <div class="loading-overlay" id="loadingOverlay" aria-live="polite">
+        <div class="loader"></div>
+        <p>正在自动去水印...</p>
+    </div>
+
+    <div class="toast" id="toast"></div>
+
+    <script src="app.js"></script>
+</body>
+</html>

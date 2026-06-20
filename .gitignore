@@ -1,0 +1,10 @@
+backend/venv/
+backend/__pycache__/
+backend/test_runs/
+frontend/.cache/
+*.pyc
+*.pyo
+*.log
+.DS_Store
+Thumbs.db
+.claude/
