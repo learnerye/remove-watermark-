@@ -160,6 +160,131 @@ def detect_corner_watermark_mask(image: np.ndarray) -> np.ndarray:
     return mask
 
 
+def _corner_scan_regions(img_w: int, img_h: int):
+    scan_w = min(img_w, max(220, int(img_w * 0.34)))
+    scan_h = min(img_h, max(72, int(img_h * 0.18)))
+    return [
+        (0, 0, scan_w, scan_h),
+        (img_w - scan_w, 0, img_w, scan_h),
+        (0, img_h - scan_h, scan_w, img_h),
+        (img_w - scan_w, img_h - scan_h, img_w, img_h),
+    ]
+
+
+def _light_watermark_pixels(crop: np.ndarray) -> np.ndarray:
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    saturation = hsv[:, :, 1]
+    value = hsv[:, :, 2]
+
+    top_hat = cv2.morphologyEx(
+        gray,
+        cv2.MORPH_TOPHAT,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (17, 17)),
+    )
+    local_mean = cv2.GaussianBlur(gray, (0, 0), 3)
+    local_contrast = cv2.absdiff(gray, local_mean)
+
+    edge_text = ((value > 105) & (saturation < 170) & ((top_hat > 4) | (local_contrast > 5))).astype(np.uint8) * 255
+    pale_text = ((value > 165) & (saturation < 125) & ((top_hat > 1) & (local_contrast > 1))).astype(np.uint8) * 255
+    binary = cv2.bitwise_or(edge_text, pale_text)
+
+    binary = cv2.medianBlur(binary, 3)
+    binary = cv2.morphologyEx(
+        binary,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2, 2)),
+    )
+    return binary
+
+
+def _filter_watermark_components(binary: np.ndarray, image_area: int) -> np.ndarray:
+    crop_h, crop_w = binary.shape[:2]
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
+    filtered = np.zeros((crop_h, crop_w), dtype=np.uint8)
+    max_area = max(320, int(image_area * 0.00055))
+
+    for label in range(1, num_labels):
+        x, y, w, h, area = stats[label]
+        if area < 3 or area > max_area:
+            continue
+        if w < 2 or h < 2:
+            continue
+        if w > crop_w * 0.55 or h > crop_h * 0.65:
+            continue
+        filtered[labels == label] = 255
+
+    return filtered
+
+
+def _best_corner_candidate(crop_mask: np.ndarray, image_area: int) -> np.ndarray:
+    crop_h, crop_w = crop_mask.shape[:2]
+    joined = cv2.dilate(
+        crop_mask,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (13, 5)),
+        iterations=2,
+    )
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(joined, 8)
+    candidate = np.zeros_like(crop_mask)
+
+    for label in range(1, num_labels):
+        x, y, w, h, area = stats[label]
+        if area < 8:
+            continue
+        if area > max(5000, int(image_area * 0.018)):
+            continue
+        if w > crop_w * 0.82 or h > crop_h * 0.75:
+            continue
+        if w < 8 or h < 5:
+            continue
+
+        pad_x = max(16, w // 2)
+        pad_y = max(8, h)
+        x1 = max(0, x - pad_x)
+        y1 = max(0, y - pad_y)
+        x2 = min(crop_w, x + w + pad_x)
+        y2 = min(crop_h, y + h + pad_y)
+        local_pixels = crop_mask[y1:y2, x1:x2]
+        if cv2.countNonZero(local_pixels) < 6:
+            continue
+        candidate[y1:y2, x1:x2] = 255
+
+    return candidate
+
+
+def detect_corner_watermark_mask(image: np.ndarray) -> np.ndarray:
+    img_h, img_w = image.shape[:2]
+    image_area = img_w * img_h
+    mask = np.zeros((img_h, img_w), dtype=np.uint8)
+
+    for x1, y1, x2, y2 in _corner_scan_regions(img_w, img_h):
+        crop = image[y1:y2, x1:x2]
+        binary = _light_watermark_pixels(crop)
+        filtered = _filter_watermark_components(binary, image_area)
+        candidate = _best_corner_candidate(filtered, image_area)
+        if cv2.countNonZero(candidate) == 0:
+            continue
+
+        candidate = cv2.dilate(
+            candidate,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)),
+            iterations=1,
+        )
+        mask[y1:y2, x1:x2] = cv2.bitwise_or(mask[y1:y2, x1:x2], candidate)
+
+    max_mask_area = max(600, int(image_area * 0.018))
+    if cv2.countNonZero(mask) > max_mask_area:
+        cleaned = np.zeros_like(mask)
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+        for label in range(1, num_labels):
+            area = stats[label, cv2.CC_STAT_AREA]
+            if 4 <= area <= max(420, int(image_area * 0.0012)):
+                cleaned[labels == label] = 255
+        mask = cleaned
+
+    return mask
+
+
 def _get_simple_lama():
     global _simple_lama
     if _simple_lama is None:
@@ -205,7 +330,7 @@ def auto_remove_watermark(image_bytes: bytes) -> bytes:
     img = _decode_image(image_bytes)
     mask = detect_corner_watermark_mask(img)
     if cv2.countNonZero(mask) == 0:
-        raise ValueError("没有自动识别到右下角水印。")
+        raise ValueError("没有自动识别到角落水印。")
 
     result = _inpaint_lama_roi(img, mask)
     return _encode_png(result)
