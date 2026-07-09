@@ -340,6 +340,72 @@ def _fallback_badge_mask(image: np.ndarray) -> np.ndarray:
     return mask
 
 
+def _all_corner_badge_mask(image: np.ndarray) -> np.ndarray:
+    img_h, img_w = image.shape[:2]
+    badge_w = min(max(96, int(img_w * 0.14)), int(img_w * 0.30))
+    badge_h = min(max(38, int(img_h * 0.065)), int(img_h * 0.18))
+    margin_x = max(8, int(img_w * 0.014))
+    margin_y = max(8, int(img_h * 0.014))
+    mask = np.zeros((img_h, img_w), dtype=np.uint8)
+
+    for x, y in [
+        (margin_x, margin_y),
+        (img_w - margin_x - badge_w, margin_y),
+        (margin_x, img_h - margin_y - badge_h),
+        (img_w - margin_x - badge_w, img_h - margin_y - badge_h),
+    ]:
+        cv2.rectangle(mask, (x, y), (x + badge_w, y + badge_h), 255, -1)
+
+    return mask
+
+
+def _corner_badge_rectangles(img_w: int, img_h: int):
+    badge_w = min(max(136, int(img_w * 0.18)), int(img_w * 0.36))
+    badge_h = min(max(64, int(img_h * 0.10)), int(img_h * 0.24))
+    margin_x = max(4, int(img_w * 0.008))
+    margin_y = max(4, int(img_h * 0.008))
+    return [
+        (margin_x, margin_y, badge_w, badge_h),
+        (img_w - margin_x - badge_w, margin_y, badge_w, badge_h),
+        (margin_x, img_h - margin_y - badge_h, badge_w, badge_h),
+        (img_w - margin_x - badge_w, img_h - margin_y - badge_h, badge_w, badge_h),
+    ]
+
+
+def _expand_to_corner_badges(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    img_h, img_w = image.shape[:2]
+    if cv2.countNonZero(mask) == 0:
+        return _all_corner_badge_mask(image)
+
+    expanded = np.zeros_like(mask)
+    corner_rects = _corner_badge_rectangles(img_w, img_h)
+    corner_hits = [False, False, False, False]
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, 8)
+
+    for label in range(1, num_labels):
+        area = stats[label, cv2.CC_STAT_AREA]
+        if area < 8:
+            continue
+        cx, cy = centroids[label]
+        if cx < img_w * 0.5 and cy < img_h * 0.5:
+            corner_hits[0] = True
+        elif cx >= img_w * 0.5 and cy < img_h * 0.5:
+            corner_hits[1] = True
+        elif cx < img_w * 0.5 and cy >= img_h * 0.5:
+            corner_hits[2] = True
+        else:
+            corner_hits[3] = True
+
+    if not any(corner_hits):
+        return _all_corner_badge_mask(image)
+
+    for hit, (x, y, w, h) in zip(corner_hits, corner_rects):
+        if hit:
+            cv2.rectangle(expanded, (x, y), (x + w, y + h), 255, -1)
+
+    return expanded
+
+
 def _get_simple_lama():
     global _simple_lama
     if _simple_lama is None:
@@ -381,13 +447,76 @@ def _inpaint_lama_roi(image: np.ndarray, mask: np.ndarray, mask_expand: int = 4,
     return output
 
 
+def _is_smooth_component(image: np.ndarray, mask: np.ndarray) -> bool:
+    x, y, w, h = _mask_bbox(mask)
+    img_h, img_w = image.shape[:2]
+    margin = max(12, min(48, max(w, h)))
+    x1 = max(0, x - margin)
+    y1 = max(0, y - margin)
+    x2 = min(img_w, x + w + margin)
+    y2 = min(img_h, y + h + margin)
+    gray = cv2.cvtColor(image[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY)
+    lap_std = float(cv2.Laplacian(gray, cv2.CV_32F).std())
+    return lap_std < 7.0
+
+
+def _inpaint_smooth_gradient(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    hard_mask, blend_mask = _build_masks(mask, mask_expand=5, mask_feather=16)
+    x, y, w, h = _mask_bbox(hard_mask)
+    img_h, img_w = image.shape[:2]
+    margin = max(18, min(72, max(w, h) * 2))
+    x1 = max(0, x - margin)
+    y1 = max(0, y - margin)
+    x2 = min(img_w, x + w + margin)
+    y2 = min(img_h, y + h + margin)
+
+    roi = image[y1:y2, x1:x2].astype(np.float32)
+    roi_mask = hard_mask[y1:y2, x1:x2] > 0
+    yy, xx = np.mgrid[0:roi.shape[0], 0:roi.shape[1]]
+    sample = ~roi_mask
+
+    if int(sample.sum()) < 20:
+        return _inpaint_lama_roi(image, mask)
+
+    coords = np.column_stack([xx[sample], yy[sample], np.ones(int(sample.sum()))])
+    fill = roi.copy()
+    target_coords = np.column_stack([xx[roi_mask], yy[roi_mask], np.ones(int(roi_mask.sum()))])
+
+    for channel in range(3):
+        values = roi[:, :, channel][sample]
+        coeff, *_ = np.linalg.lstsq(coords, values, rcond=None)
+        fill[:, :, channel][roi_mask] = target_coords @ coeff
+
+    fill = np.clip(fill, 0, 255).astype(np.uint8)
+    output = image.copy()
+    output[y1:y2, x1:x2] = _blend_result(image[y1:y2, x1:x2], fill, blend_mask[y1:y2, x1:x2])
+    return output
+
+
+def _inpaint_lama_components(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    output = image.copy()
+
+    for label in range(1, num_labels):
+        area = stats[label, cv2.CC_STAT_AREA]
+        if area < 20:
+            continue
+        component_mask = np.zeros(mask.shape, dtype=np.uint8)
+        component_mask[labels == label] = 255
+        if _is_smooth_component(output, component_mask):
+            output = _inpaint_smooth_gradient(output, component_mask)
+        else:
+            output = _inpaint_lama_roi(output, component_mask)
+
+    return output
+
+
 def auto_remove_watermark(image_bytes: bytes) -> bytes:
     img = _decode_image(image_bytes)
     mask = detect_corner_watermark_mask(img)
-    if cv2.countNonZero(mask) == 0:
-        raise ValueError("没有自动识别到角落水印。")
+    mask = _expand_to_corner_badges(img, mask)
 
-    result = _inpaint_lama_roi(img, mask)
+    result = _inpaint_lama_components(img, mask)
     return _encode_png(result)
 
 
