@@ -282,6 +282,61 @@ def detect_corner_watermark_mask(image: np.ndarray) -> np.ndarray:
                 cleaned[labels == label] = 255
         mask = cleaned
 
+    if cv2.countNonZero(mask) == 0:
+        mask = _fallback_badge_mask(image)
+
+    return mask
+
+
+def _fallback_badge_mask(image: np.ndarray) -> np.ndarray:
+    img_h, img_w = image.shape[:2]
+    badge_w = min(max(86, int(img_w * 0.13)), int(img_w * 0.28))
+    badge_h = min(max(34, int(img_h * 0.055)), int(img_h * 0.16))
+    margin_x = max(10, int(img_w * 0.018))
+    margin_y = max(10, int(img_h * 0.018))
+
+    candidates = [
+        (margin_x, margin_y, badge_w, badge_h),
+        (img_w - margin_x - badge_w, margin_y, badge_w, badge_h),
+        (margin_x, img_h - margin_y - badge_h, badge_w, badge_h),
+        (img_w - margin_x - badge_w, img_h - margin_y - badge_h, badge_w, badge_h),
+    ]
+
+    best_rect = None
+    best_score = -1.0
+    for x, y, w, h in candidates:
+        crop = image[y:y + h, x:x + w]
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        edges = cv2.Canny(gray, 12, 42)
+        top_hat = cv2.morphologyEx(
+            gray,
+            cv2.MORPH_TOPHAT,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15)),
+        )
+
+        pale_ratio = float(np.mean((hsv[:, :, 2] > 125) & (hsv[:, :, 1] < 135)))
+        edge_ratio = float(np.mean(edges > 0))
+        detail_ratio = float(np.mean(top_hat > 4))
+        texture_penalty = float(np.std(gray)) / 255.0
+        score = pale_ratio * 0.9 + edge_ratio * 2.4 + detail_ratio * 1.7 - texture_penalty * 0.25
+
+        if score > best_score:
+            best_score = score
+            best_rect = (x, y, w, h)
+
+    mask = np.zeros((img_h, img_w), dtype=np.uint8)
+    if best_rect is None:
+        return mask
+
+    x, y, w, h = best_rect
+    pad_x = max(6, w // 12)
+    pad_y = max(4, h // 8)
+    x1 = max(0, x - pad_x)
+    y1 = max(0, y - pad_y)
+    x2 = min(img_w, x + w + pad_x)
+    y2 = min(img_h, y + h + pad_y)
+    cv2.rectangle(mask, (x1, y1), (x2, y2), 255, -1)
     return mask
 
 

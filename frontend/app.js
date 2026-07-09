@@ -85,7 +85,7 @@ async function autoRemove(file) {
         formData.append("image", file, file.name || "image.png");
 
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 90000);
+        const timeout = setTimeout(() => controller.abort(), 120000);
 
         const response = await fetch(`${API_BASE}/api/auto-remove`, {
             method: "POST",
