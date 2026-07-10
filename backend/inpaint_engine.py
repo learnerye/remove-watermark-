@@ -342,18 +342,9 @@ def _fallback_badge_mask(image: np.ndarray) -> np.ndarray:
 
 def _all_corner_badge_mask(image: np.ndarray) -> np.ndarray:
     img_h, img_w = image.shape[:2]
-    badge_w = min(max(96, int(img_w * 0.14)), int(img_w * 0.30))
-    badge_h = min(max(38, int(img_h * 0.065)), int(img_h * 0.18))
-    margin_x = max(8, int(img_w * 0.014))
-    margin_y = max(8, int(img_h * 0.014))
     mask = np.zeros((img_h, img_w), dtype=np.uint8)
 
-    for x, y in [
-        (margin_x, margin_y),
-        (img_w - margin_x - badge_w, margin_y),
-        (margin_x, img_h - margin_y - badge_h),
-        (img_w - margin_x - badge_w, img_h - margin_y - badge_h),
-    ]:
+    for x, y, badge_w, badge_h in _corner_badge_rectangles(img_w, img_h):
         cv2.rectangle(mask, (x, y), (x + badge_w, y + badge_h), 255, -1)
 
     return mask
@@ -513,8 +504,8 @@ def _inpaint_lama_components(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
 
 def auto_remove_watermark(image_bytes: bytes) -> bytes:
     img = _decode_image(image_bytes)
-    mask = detect_corner_watermark_mask(img)
-    mask = _expand_to_corner_badges(img, mask)
+    detected_mask = detect_corner_watermark_mask(img)
+    mask = cv2.bitwise_or(_expand_to_corner_badges(img, detected_mask), _all_corner_badge_mask(img))
 
     result = _inpaint_lama_components(img, mask)
     return _encode_png(result)
